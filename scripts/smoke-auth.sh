@@ -5,6 +5,9 @@ export POSTGRES_PASSWORD="aurelia-smoke-password"
 export COOKIE_SECURE=false
 export CSRF_ALLOWED_ORIGINS=http://localhost:8088
 
+# Use a disposable Compose project so cleanup cannot remove the developer's default AURELIA volumes.
+export COMPOSE_PROJECT_NAME="aurelia-smoke-${BASHPID}"
+
 tmp_dir="$(mktemp -d)"
 cleanup() {
   docker compose down -v --remove-orphans || true
