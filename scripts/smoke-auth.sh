@@ -7,6 +7,11 @@ export CSRF_ALLOWED_ORIGINS=http://localhost:8088
 
 # Use a disposable Compose project so cleanup cannot remove the developer's default AURELIA volumes.
 export COMPOSE_PROJECT_NAME="aurelia-smoke-${BASHPID}"
+if [[ ! "$COMPOSE_PROJECT_NAME" =~ ^aurelia-smoke-[0-9]+$ ]]; then
+  echo "Refusing to run smoke cleanup with a non-isolated Compose project name." >&2
+  exit 1
+fi
+readonly COMPOSE_PROJECT_NAME
 
 tmp_dir="$(mktemp -d)"
 cleanup() {
