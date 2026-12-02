@@ -234,6 +234,73 @@ jq -e --arg one "Smoke Tenant One Customer" --arg two "Smoke Tenant Two Customer
   'any(.[]; .customer_name == $one) and all(.[]; .customer_name != $two)' \
   "$tmp_dir/tenant-one-orders.json" >/dev/null
 
+# Verify staff menu CRUD is isolated to the selected restaurant.
+tenant_one_category_status="$(curl -sS -o "$tmp_dir/tenant-one-category.json" -w '%{http_code}' \
+  -X POST -b "$tmp_dir/multi-manager.cookies" \
+  -H "Content-Type: application/json" -H "Origin: http://localhost:8088" \
+  -d '{"name":"Smoke Tenant One Category"}' \
+  http://localhost:8088/api/restaurant/menu/categories)"
+if [ "$tenant_one_category_status" != "201" ]; then
+  echo "Creating a category in the selected tenant should return HTTP 201; received $tenant_one_category_status" >&2
+  exit 1
+fi
+tenant_one_category_id="$(jq -er .id "$tmp_dir/tenant-one-category.json")"
+jq -e --argjson tenant "$tenant_one_id" --argjson category "$tenant_one_category_id" \
+  '.restaurant_id == $tenant and .id == $category and .name == "Smoke Tenant One Category"' \
+  "$tmp_dir/tenant-one-category.json" >/dev/null
+
+tenant_one_menu_item_status="$(curl -sS -o "$tmp_dir/tenant-one-menu-item.json" -w '%{http_code}' \
+  -X POST -b "$tmp_dir/multi-manager.cookies" \
+  -H "Content-Type: application/json" -H "Origin: http://localhost:8088" \
+  -d "{\\"name\\":\\"Smoke Tenant One Managed Meal\\",\\"description\\":\\"Tenant-scoped menu smoke test\\",\\"category_id\\":$tenant_one_category_id,\\"price_minor\\":1234,\\"available\\":true}" \
+  http://localhost:8088/api/restaurant/menu/items)"
+if [ "$tenant_one_menu_item_status" != "201" ]; then
+  echo "Creating a menu item in the selected tenant should return HTTP 201; received $tenant_one_menu_item_status" >&2
+  exit 1
+fi
+tenant_one_menu_item_id="$(jq -er .id "$tmp_dir/tenant-one-menu-item.json")"
+jq -e --argjson tenant "$tenant_one_id" --argjson category "$tenant_one_category_id" \
+  '.restaurant_id == $tenant and .category_id == $category and .name == "Smoke Tenant One Managed Meal"' \
+  "$tmp_dir/tenant-one-menu-item.json" >/dev/null
+
+curl -fsS -b "$tmp_dir/multi-manager.cookies" \
+  http://localhost:8088/api/restaurant/menu/categories > "$tmp_dir/tenant-one-menu-categories.json"
+jq -e --argjson tenant "$tenant_one_id" --argjson category "$tenant_one_category_id" \
+  'all(.[]; .restaurant_id == $tenant) and any(.[]; .id == $category)' \
+  "$tmp_dir/tenant-one-menu-categories.json" >/dev/null
+curl -fsS -b "$tmp_dir/multi-manager.cookies" \
+  http://localhost:8088/api/restaurant/menu/items > "$tmp_dir/tenant-one-menu-items.json"
+jq -e --argjson tenant "$tenant_one_id" --argjson own "$tenant_one_menu_item_id" --argjson foreign "$tenant_two_item_id" \
+  'all(.[]; .restaurant_id == $tenant) and any(.[]; .id == $own) and all(.[]; .id != $foreign)' \
+  "$tmp_dir/tenant-one-menu-items.json" >/dev/null
+
+foreign_menu_update_status="$(curl -sS -o "$tmp_dir/foreign-menu-update.json" -w '%{http_code}' \
+  -X PUT -b "$tmp_dir/multi-manager.cookies" \
+  -H "Content-Type: application/json" -H "Origin: http://localhost:8088" \
+  -d '{"name":"Foreign Item Mutation","description":"must not update","category_id":null,"price_minor":9999,"available":true}' \
+  "http://localhost:8088/api/restaurant/menu/items/$tenant_two_item_id")"
+if [ "$foreign_menu_update_status" != "404" ]; then
+  echo "Updating another tenant's menu item should return HTTP 404; received $foreign_menu_update_status" >&2
+  exit 1
+fi
+foreign_menu_delete_status="$(curl -sS -o "$tmp_dir/foreign-menu-delete.json" -w '%{http_code}' \
+  -X DELETE -b "$tmp_dir/multi-manager.cookies" \
+  -H "Origin: http://localhost:8088" \
+  "http://localhost:8088/api/restaurant/menu/items/$tenant_two_item_id")"
+if [ "$foreign_menu_delete_status" != "404" ]; then
+  echo "Deleting another tenant's menu item should return HTTP 404; received $foreign_menu_delete_status" >&2
+  exit 1
+fi
+foreign_menu_availability_status="$(curl -sS -o "$tmp_dir/foreign-menu-availability.json" -w '%{http_code}' \
+  -X PATCH -b "$tmp_dir/multi-manager.cookies" \
+  -H "Content-Type: application/json" -H "Origin: http://localhost:8088" \
+  -d '{"available":false}' \
+  "http://localhost:8088/api/restaurant/menu/items/$tenant_two_item_id/availability")"
+if [ "$foreign_menu_availability_status" != "404" ]; then
+  echo "Changing another tenant's menu item availability should return HTTP 404; received $foreign_menu_availability_status" >&2
+  exit 1
+fi
+
 foreign_order_status="$(curl -sS -o "$tmp_dir/foreign-order.json" -w '%{http_code}' \
   -b "$tmp_dir/multi-manager.cookies" \
   -H "Content-Type: application/json" -H "Origin: http://localhost:8088" \
@@ -254,6 +321,60 @@ curl -fsS -b "$tmp_dir/multi-manager.cookies" \
 jq -e --arg one "Smoke Tenant One Customer" --arg two "Smoke Tenant Two Customer" \
   'any(.[]; .customer_name == $two) and all(.[]; .customer_name != $one)' \
   "$tmp_dir/tenant-two-orders.json" >/dev/null
+
+# Verify menu reads and category mutations remain scoped after switching tenants.
+curl -fsS -b "$tmp_dir/multi-manager.cookies" \
+  http://localhost:8088/api/restaurant/menu/categories > "$tmp_dir/tenant-two-menu-categories.json"
+jq -e 'length == 0' "$tmp_dir/tenant-two-menu-categories.json" >/dev/null
+curl -fsS -b "$tmp_dir/multi-manager.cookies" \
+  http://localhost:8088/api/restaurant/menu/items > "$tmp_dir/tenant-two-menu-items.json"
+jq -e --argjson tenant "$tenant_two_id" --argjson own "$tenant_two_item_id" --argjson foreign "$tenant_one_menu_item_id" \
+  'all(.[]; .restaurant_id == $tenant) and any(.[]; .id == $own) and all(.[]; .id != $foreign)' \
+  "$tmp_dir/tenant-two-menu-items.json" >/dev/null
+
+tenant_two_category_status="$(curl -sS -o "$tmp_dir/tenant-two-category.json" -w '%{http_code}' \
+  -X POST -b "$tmp_dir/multi-manager.cookies" \
+  -H "Content-Type: application/json" -H "Origin: http://localhost:8088" \
+  -d '{"name":"Smoke Tenant Two Category"}' \
+  http://localhost:8088/api/restaurant/menu/categories)"
+if [ "$tenant_two_category_status" != "201" ]; then
+  echo "Creating a category in the second tenant should return HTTP 201; received $tenant_two_category_status" >&2
+  exit 1
+fi
+tenant_two_category_id="$(jq -er .id "$tmp_dir/tenant-two-category.json")"
+jq -e --argjson tenant "$tenant_two_id" --argjson category "$tenant_two_category_id" \
+  '.restaurant_id == $tenant and .id == $category' "$tmp_dir/tenant-two-category.json" >/dev/null
+
+foreign_category_delete_status="$(curl -sS -o "$tmp_dir/foreign-category-delete.json" -w '%{http_code}' \
+  -X DELETE -b "$tmp_dir/multi-manager.cookies" \
+  -H "Origin: http://localhost:8088" \
+  "http://localhost:8088/api/restaurant/menu/categories/$tenant_one_category_id")"
+if [ "$foreign_category_delete_status" != "404" ]; then
+  echo "Deleting another tenant's menu category should return HTTP 404; received $foreign_category_delete_status" >&2
+  exit 1
+fi
+
+foreign_category_assignment_status="$(curl -sS -o "$tmp_dir/foreign-category-assignment.json" -w '%{http_code}' \
+  -X POST -b "$tmp_dir/multi-manager.cookies" \
+  -H "Content-Type: application/json" -H "Origin: http://localhost:8088" \
+  -d "{\\"name\\":\\"Foreign Category Probe\\",\\"description\\":\\"must be rejected\\",\\"category_id\\":$tenant_one_category_id,\\"price_minor\\":777,\\"available\\":true}" \
+  http://localhost:8088/api/restaurant/menu/items)"
+if [ "$foreign_category_assignment_status" != "400" ]; then
+  echo "Assigning another tenant's category should return HTTP 400; received $foreign_category_assignment_status" >&2
+  exit 1
+fi
+
+curl -fsS -b "$tmp_dir/multi-manager.cookies" \
+  http://localhost:8088/api/restaurant/menu/categories > "$tmp_dir/tenant-two-menu-categories-after-denial.json"
+jq -e --argjson category "$tenant_two_category_id" \
+  'any(.[]; .id == $category) and all(.[]; .id != '"$tenant_one_category_id"')' \
+  "$tmp_dir/tenant-two-menu-categories-after-denial.json" >/dev/null
+curl -fsS -b "$tmp_dir/multi-manager.cookies" \
+  http://localhost:8088/api/restaurant/menu/items > "$tmp_dir/tenant-two-menu-items-after-denial.json"
+jq -e --argjson tenant "$tenant_two_id" --argjson own "$tenant_two_item_id" \
+  'all(.[]; .restaurant_id == $tenant) and any(.[]; .id == $own) and all(.[]; .name != "Foreign Category Probe")' \
+  "$tmp_dir/tenant-two-menu-items-after-denial.json" >/dev/null
+
 curl -fsS -b "$tmp_dir/multi-manager.cookies" \
   http://localhost:8088/api/auth/me > "$tmp_dir/multi-manager-selected-me.json"
 jq -e --argjson id "$tenant_two_id" '.selected_restaurant_id == $id' \
