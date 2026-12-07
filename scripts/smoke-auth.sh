@@ -5,6 +5,14 @@ export POSTGRES_PASSWORD="aurelia-smoke-password"
 export COOKIE_SECURE=false
 export CSRF_ALLOWED_ORIGINS=http://localhost:8088
 
+# Isolate this run from the developer's default Compose project and volumes.
+export COMPOSE_PROJECT_NAME="aurelia-smoke-${BASHPID}"
+if [[ ! "$COMPOSE_PROJECT_NAME" =~ ^aurelia-smoke-[0-9]+$ ]]; then
+  echo "Refusing to run smoke cleanup with a non-isolated Compose project name." >&2
+  exit 1
+fi
+readonly COMPOSE_PROJECT_NAME
+
 tmp_dir="$(mktemp -d)"
 cleanup() {
   docker compose down -v --remove-orphans || true
