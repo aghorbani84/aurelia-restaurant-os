@@ -55,6 +55,34 @@ curl -fsS -b "$tmp_dir/owner.cookies" \
   http://localhost:8088/api/auth/me > "$tmp_dir/owner-me.json"
 grep -q '"role":"owner"' "$tmp_dir/owner-me.json"
 
+# CSRF: reject a disallowed Origin before attempting authentication.
+bad_origin_status="$(curl -sS -o "$tmp_dir/bad-origin-login.json" -w '%{http_code}' \
+  -H "Content-Type: application/json" \
+  -H "Origin: https://attacker.invalid" \
+  -d '{"username":"owner","password":"aurelia-owner-password-123"}' \
+  http://localhost:8088/api/auth/login)"
+if [ "$bad_origin_status" != "403" ]; then
+  echo "Login with a disallowed Origin should return HTTP 403; received HTTP $bad_origin_status" >&2
+  exit 1
+fi
+
+missing_origin_status="$(curl -sS -o "$tmp_dir/missing-origin-login.json" -w '%{http_code}' \
+  -H "Content-Type: application/json" \
+  -d '{"username":"owner","password":"aurelia-owner-password-123"}' \
+  http://localhost:8088/api/auth/login)"
+if [ "$missing_origin_status" != "403" ]; then
+  echo "Login without an Origin should return HTTP 403; received HTTP $missing_origin_status" >&2
+  exit 1
+fi
+
+bad_origin_logout_status="$(curl -sS -o "$tmp_dir/bad-origin-logout.json" -w '%{http_code}' \
+  -H "Origin: https://attacker.invalid" \
+  -X POST http://localhost:8088/api/auth/logout)"
+if [ "$bad_origin_logout_status" != "403" ]; then
+  echo "Logout with a disallowed Origin should return HTTP 403; received HTTP $bad_origin_logout_status" >&2
+  exit 1
+fi
+
 failed_login_status="$(curl -sS -o "$tmp_dir/failed-login.json" -w '%{http_code}' \
   -H "Content-Type: application/json" \
   -H "Origin: http://localhost:8088" \
