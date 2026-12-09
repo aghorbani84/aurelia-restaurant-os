@@ -15,8 +15,25 @@ readonly COMPOSE_PROJECT_NAME
 
 tmp_dir="$(mktemp -d)"
 cleanup() {
-  docker compose down -v --remove-orphans || true
-  rm -rf "$tmp_dir"
+  local original_status=$?
+  local cleanup_status=0
+  local rm_status=0
+  trap - EXIT
+
+  docker compose down -v --remove-orphans || cleanup_status=$?
+  rm -rf "$tmp_dir" || rm_status=$?
+
+  if [[ "$cleanup_status" -eq 0 && "$rm_status" -ne 0 ]]; then
+    cleanup_status="$rm_status"
+  fi
+
+  if [[ "$original_status" -ne 0 ]]; then
+    exit "$original_status"
+  fi
+  if [[ "$cleanup_status" -ne 0 ]]; then
+    echo "Smoke-test cleanup failed (exit $cleanup_status)." >&2
+    exit "$cleanup_status"
+  fi
 }
 trap cleanup EXIT
 
