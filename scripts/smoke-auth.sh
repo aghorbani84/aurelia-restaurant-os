@@ -5,10 +5,35 @@ export POSTGRES_PASSWORD="aurelia-smoke-password"
 export COOKIE_SECURE=false
 export CSRF_ALLOWED_ORIGINS=http://localhost:8088
 
+# Isolate this run from the developer's default Compose project and volumes.
+export COMPOSE_PROJECT_NAME="aurelia-smoke-${BASHPID}"
+if [[ ! "$COMPOSE_PROJECT_NAME" =~ ^aurelia-smoke-[0-9]+$ ]]; then
+  echo "Refusing to run smoke cleanup with a non-isolated Compose project name." >&2
+  exit 1
+fi
+readonly COMPOSE_PROJECT_NAME
+
 tmp_dir="$(mktemp -d)"
 cleanup() {
-  docker compose down -v --remove-orphans || true
-  rm -rf "$tmp_dir"
+  local original_status=$?
+  local cleanup_status=0
+  local rm_status=0
+  trap - EXIT
+
+  docker compose down -v --remove-orphans || cleanup_status=$?
+  rm -rf "$tmp_dir" || rm_status=$?
+
+  if [[ "$cleanup_status" -eq 0 && "$rm_status" -ne 0 ]]; then
+    cleanup_status="$rm_status"
+  fi
+
+  if [[ "$original_status" -ne 0 ]]; then
+    exit "$original_status"
+  fi
+  if [[ "$cleanup_status" -ne 0 ]]; then
+    echo "Smoke-test cleanup failed (exit $cleanup_status)." >&2
+    exit "$cleanup_status"
+  fi
 }
 trap cleanup EXIT
 
@@ -46,6 +71,34 @@ curl -fsS \
 curl -fsS -b "$tmp_dir/owner.cookies" \
   http://localhost:8088/api/auth/me > "$tmp_dir/owner-me.json"
 grep -q '"role":"owner"' "$tmp_dir/owner-me.json"
+
+# CSRF: reject a disallowed Origin before attempting authentication.
+bad_origin_status="$(curl -sS -o "$tmp_dir/bad-origin-login.json" -w '%{http_code}' \
+  -H "Content-Type: application/json" \
+  -H "Origin: https://attacker.invalid" \
+  -d '{"username":"owner","password":"aurelia-owner-password-123"}' \
+  http://localhost:8088/api/auth/login)"
+if [ "$bad_origin_status" != "403" ]; then
+  echo "Login with a disallowed Origin should return HTTP 403; received HTTP $bad_origin_status" >&2
+  exit 1
+fi
+
+missing_origin_status="$(curl -sS -o "$tmp_dir/missing-origin-login.json" -w '%{http_code}' \
+  -H "Content-Type: application/json" \
+  -d '{"username":"owner","password":"aurelia-owner-password-123"}' \
+  http://localhost:8088/api/auth/login)"
+if [ "$missing_origin_status" != "403" ]; then
+  echo "Login without an Origin should return HTTP 403; received HTTP $missing_origin_status" >&2
+  exit 1
+fi
+
+bad_origin_logout_status="$(curl -sS -o "$tmp_dir/bad-origin-logout.json" -w '%{http_code}' \
+  -H "Origin: https://attacker.invalid" \
+  -X POST http://localhost:8088/api/auth/logout)"
+if [ "$bad_origin_logout_status" != "403" ]; then
+  echo "Logout with a disallowed Origin should return HTTP 403; received HTTP $bad_origin_logout_status" >&2
+  exit 1
+fi
 
 failed_login_status="$(curl -sS -o "$tmp_dir/failed-login.json" -w '%{http_code}' \
   -H "Content-Type: application/json" \
